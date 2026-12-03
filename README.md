@@ -51,6 +51,68 @@ Install the package using Composer:
 composer require kanopi/cypress-wordpress-support-commands
 ```
 
+## Pantheon bot protection
+
+Pantheon blocks Cypress on two fronts:
+
+* **Sandbox interstitial.** Since [May 2025](https://docs.pantheon.io/release-notes/2025/05/interstitial-pages), sandbox sites serve browsers a "hosted in a sandbox environment" page. Its Continue button sets a `Deterrence-Bypass` cookie.
+* **Global CDN bot protection.** The Advanced Global CDN challenges headless browsers unless each request carries a bot-bypass token from [terminus-gcdn-plugin](https://github.com/pantheon-systems/terminus-gcdn-plugin). A site has a `current` token and a `next` one whose windows overlap.
+
+The files in `pantheon/` handle both. Tokens are sent only to the site under test, never to third-party hosts, and are chosen per request: `current` until five minutes before it expires, then `next`, so a run that crosses the expiry keeps working. They are the same files as in [kanopi/shrubs](https://github.com/kanopi/shrubs#pantheon-bot-protection), except that `support.js` reads the tokens with `cy.env()` so it works on Cypress 16.
+
+1. Load the support file in `support/e2e.js`:
+
+   ```js
+   import './cypress-wordpress-support-commands/pantheon/support'
+   ```
+
+   This sets the `Deterrence-Bypass` cookie on the site's host before each test, and sends the bot-bypass header when tokens are loaded.
+
+2. Load the tokens in `cypress.config.js`:
+
+   ```js
+   const { botBypassPlugin } = require('./cypress/support/cypress-wordpress-support-commands/pantheon/botBypassPlugin');
+
+   module.exports = defineConfig({
+     e2e: {
+       setupNodeEvents(on, config) {
+         require('./cypress/support/cypress-wordpress-support-commands/plugin')(on, config);
+         return botBypassPlugin(config);
+       },
+     },
+   });
+   ```
+
+   `botBypassPlugin` reads the file named by `BOT_BYPASS_TOKENS_FILE` and fails the run before any spec starts if no token in it is usable. Without the variable it does nothing, so local runs need no tokens.
+
+3. Fetch the tokens in CI, before `cypress run`:
+
+   ```bash
+   terminus -n self:plugin:install pantheon-systems/terminus-gcdn-plugin:^0.5
+   terminus -n gcdn:bot-bypass "$TERMINUS_SITE" --format=json > /tmp/bot-bypass-tokens.json
+   export BOT_BYPASS_TOKENS_FILE=/tmp/bot-bypass-tokens.json
+   ```
+
+   Keep the file outside any folder CI stores as an artifact: the tokens are secrets.
+
+For tools outside Cypress, `pantheon/botBypassHeader.js` prints the header to send now, and exits non-zero when no token is usable:
+
+```bash
+SUPPORT=tests/cypress/cypress/support/cypress-wordpress-support-commands
+# "x-pantheon-bot-bypass: <token>", for curl -H
+curl -I -H "$(node $SUPPORT/pantheon/botBypassHeader.js)" "$SITE_URL"
+# {"x-pantheon-bot-bypass": "<token>"}, for an extra-headers file
+node $SUPPORT/pantheon/botBypassHeader.js --json > /tmp/bot-bypass-headers.json
+```
+
+The [kanopi/ci-tools](https://circleci.com/developer/orbs/orb/kanopi/ci-tools) orb's pa11y, sdtt, lighthouse and unlighthouse jobs fetch the token themselves: pass the site machine name as `pantheon-bypass-headers`.
+
+The token selection rule has unit tests that need only Node:
+
+```bash
+node --test pantheon/*.test.js
+```
+
 ## Commands
 
 ### Authentication Commands
