@@ -66,7 +66,7 @@ The files in `pantheon/` handle both. Tokens are sent only to the site under tes
    import './cypress-wordpress-support-commands/pantheon/support'
    ```
 
-   This sets the `Deterrence-Bypass` cookie on the site's host before each test, and sends the bot-bypass header when tokens are loaded.
+   This sets the `Deterrence-Bypass` cookie on the site's host before each test, and sends the bot-bypass header when tokens are loaded: on page loads, assets and XHRs through `cy.intercept()`, and on `cy.request()` calls to the site's host, which `cy.intercept()` never sees. If a `cy.request()` fails, the token is replaced with `REDACTED` in the error, so it stays out of CI logs and reports.
 
 2. Load the tokens in `cypress.config.js`:
 
@@ -107,7 +107,7 @@ node $SUPPORT/pantheon/botBypassHeader.js --json > /tmp/bot-bypass-headers.json
 
 The [kanopi/ci-tools](https://circleci.com/developer/orbs/orb/kanopi/ci-tools) orb's pa11y, sdtt, lighthouse and unlighthouse jobs fetch the token themselves: pass the site machine name as `pantheon-bypass-headers`.
 
-The token selection rule has unit tests that need only Node:
+The token selection and `cy.request()` rules have unit tests that need only Node:
 
 ```bash
 node --test pantheon/*.test.js

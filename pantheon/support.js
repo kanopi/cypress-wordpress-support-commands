@@ -4,6 +4,7 @@
  *   import './cypress-wordpress-support-commands/pantheon/support'
  */
 const { selectToken } = require('./botBypassToken');
+const { withBotBypassHeader, redactTokens } = require('./botBypassRequest');
 
 const baseUrl = Cypress.config('baseUrl');
 
@@ -18,6 +19,29 @@ const readTokens = () => {
 
 if (baseUrl) {
   const hostname = new URL(baseUrl).hostname;
+
+  /**
+   * cy.request() is sent from Node, so cy.intercept() below never sees it.
+   * Add the token to its arguments instead. The tokens are read in a root
+   * before() hook, which runs ahead of every spec's own before() hooks, so
+   * requests made there carry the token too.
+   */
+  let requestTokens;
+  before(() => {
+    readTokens().then((tokens) => {
+      requestTokens = tokens;
+    });
+  });
+  Cypress.Commands.overwrite('request', (originalFn, ...args) => {
+    const tokens = requestTokens;
+    // A failed request's error lists the headers it sent; keep the token
+    // out of CI logs and reports.
+    return originalFn(...withBotBypassHeader(args, { baseUrl, hostname, tokens })).catch((err) => {
+      err.message = redactTokens(err.message, tokens);
+      err.stack = redactTokens(err.stack, tokens);
+      throw err;
+    });
+  });
 
   beforeEach(() => {
     /**
