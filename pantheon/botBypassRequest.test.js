@@ -1,7 +1,13 @@
 // Run with: node --test pantheon/*.test.js
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { toRequestOptions, withBotBypassHeader, redactTokens } = require("./botBypassRequest");
+const {
+  toRequestOptions,
+  withBotBypassHeader,
+  redirectTarget,
+  redactTokens,
+  redactDeep,
+} = require("./botBypassRequest");
 
 const HEADER = "x-pantheon-bot-bypass";
 const tokens = [
@@ -9,7 +15,6 @@ const tokens = [
 ];
 const site = {
   baseUrl: "https://pr-1-example.pantheonsite.io",
-  hostname: "pr-1-example.pantheonsite.io",
   tokens,
 };
 
@@ -60,4 +65,56 @@ test("redacts every token value from error text", () => {
   assert.equal(redactTokens("no secrets", rows), "no secrets");
   assert.equal(redactTokens(undefined, rows), undefined);
   assert.equal(redactTokens("text", undefined), "text");
+});
+
+test("leaves the same host over http or another port untouched", () => {
+  for (const url of ["http://pr-1-example.pantheonsite.io/", "https://pr-1-example.pantheonsite.io:8443/"]) {
+    const args = [url];
+    assert.equal(withBotBypassHeader(args, site), args);
+  }
+});
+
+test("follows a redirect to the absolute Location, keeping the method", () => {
+  const options = { url: "/courses", method: "PUT", body: "b" };
+  assert.deepEqual(
+    redirectTarget({ status: 307, headers: { location: "/courses/" } }, options, site.baseUrl),
+    { url: "https://pr-1-example.pantheonsite.io/courses/", method: "PUT", body: "b" },
+  );
+});
+
+test("turns POST into GET on 301/302 and anything but HEAD into GET on 303", () => {
+  const post = { url: "/a", method: "POST", body: "b", form: true };
+  for (const status of [301, 302, 303]) {
+    const next = redirectTarget({ status, headers: { location: "/b" } }, post, site.baseUrl);
+    assert.equal(next.method, "GET");
+    assert.equal("body" in next || "form" in next, false);
+  }
+  const head = redirectTarget({ status: 303, headers: { location: "/b" } }, { url: "/a", method: "HEAD" }, site.baseUrl);
+  assert.equal(head.method, "HEAD");
+});
+
+test("is not a redirect without a 3xx status and a Location", () => {
+  const options = { url: "/a" };
+  assert.equal(redirectTarget({ status: 200, headers: { location: "/b" } }, options, site.baseUrl), null);
+  assert.equal(redirectTarget({ status: 302, headers: {} }, options, site.baseUrl), null);
+});
+
+test("a redirect off the site loses the token on the next hop", () => {
+  const options = { url: "/out" };
+  const next = redirectTarget({ status: 302, headers: { location: "https://sso.example.com/login" } }, options, site.baseUrl);
+  const args = [next];
+  assert.equal(withBotBypassHeader(args, site), args);
+  assert.equal(next.headers, undefined);
+});
+
+test("redacts tokens throughout an error, including nested and cyclic parts", () => {
+  const err = new Error("sent current-token");
+  err.parsedStack = [{ message: "current-token" }, { message: "fine" }];
+  err.codeFrame = { frame: "x current-token y" };
+  err.self = err;
+  redactDeep(err, tokens);
+  assert.equal(err.message, "sent REDACTED");
+  assert.equal(err.stack.includes("current-token"), false);
+  assert.deepEqual(err.parsedStack.map((f) => f.message), ["REDACTED", "fine"]);
+  assert.equal(err.codeFrame.frame, "x REDACTED y");
 });

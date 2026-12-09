@@ -4,7 +4,12 @@
  *   import './cypress-wordpress-support-commands/pantheon/support'
  */
 const { selectToken } = require('./botBypassToken');
-const { withBotBypassHeader, redactTokens } = require('./botBypassRequest');
+const {
+  toRequestOptions,
+  withBotBypassHeader,
+  redirectTarget,
+  redactDeep,
+} = require('./botBypassRequest');
 
 const baseUrl = Cypress.config('baseUrl');
 
@@ -32,14 +37,35 @@ if (baseUrl) {
       requestTokens = tokens;
     });
   });
+  // Browsers stop after 20 redirects too.
+  const MAX_REDIRECTS = 20;
   Cypress.Commands.overwrite('request', (originalFn, ...args) => {
     const tokens = requestTokens;
+    if (withBotBypassHeader(args, { baseUrl, tokens }) === args) {
+      // Not the site, or no token: Cypress handles it unchanged.
+      return originalFn(...args);
+    }
+    const caller = toRequestOptions(args);
+    const follow = caller.followRedirect !== false;
+
+    // Follow redirects here rather than in Cypress, which would forward the
+    // token to whatever host the site redirects to. Each hop gets the token
+    // only if it is on the site.
+    const send = (options, hops) => {
+      const [sent] = withBotBypassHeader([options], { baseUrl, tokens });
+      if (sent === options) {
+        return originalFn(options);
+      }
+      return originalFn({ ...sent, followRedirect: false }).then((response) => {
+        const next = follow && hops < MAX_REDIRECTS ? redirectTarget(response, options, baseUrl) : null;
+        return next ? send(next, hops + 1) : response;
+      });
+    };
+
     // A failed request's error lists the headers it sent; keep the token
     // out of CI logs and reports.
-    return originalFn(...withBotBypassHeader(args, { baseUrl, hostname, tokens })).catch((err) => {
-      err.message = redactTokens(err.message, tokens);
-      err.stack = redactTokens(err.stack, tokens);
-      throw err;
+    return send(caller, 0).catch((err) => {
+      throw redactDeep(err, tokens);
     });
   });
 
@@ -61,8 +87,9 @@ if (baseUrl) {
       if (!tokens) {
         return;
       }
-      // Match the site's host only: the token must not reach third parties.
-      cy.intercept({ hostname }, (req) => {
+      // Match the site's host and scheme only: the token must not reach
+      // third parties or go over plain http to an https site.
+      cy.intercept({ hostname, https: new URL(baseUrl).protocol === 'https:' }, (req) => {
         const token = selectToken(tokens);
         if (token) {
           req.headers[token.header_name] = token.token;
