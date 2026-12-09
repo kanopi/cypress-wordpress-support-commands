@@ -77,6 +77,7 @@ function withBotBypassHeader(args, { baseUrl, tokens, now = Date.now() }) {
 }
 
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization"];
 
 /**
  * The options for the next hop of a redirect, or null when `response` is not
@@ -91,7 +92,18 @@ function redirectTarget(response, options, baseUrl) {
     return null;
   }
   const method = (options.method || "GET").toUpperCase();
-  const next = { ...options, url: new URL(location, new URL(options.url, baseUrl)).href };
+  const from = new URL(options.url, baseUrl);
+  const to = new URL(location, from);
+  const next = { ...options, url: to.href };
+  // Like browsers, don't carry the caller's credentials to another origin.
+  if (to.origin !== from.origin) {
+    delete next.auth;
+    if (next.headers) {
+      next.headers = Object.fromEntries(
+        Object.entries(next.headers).filter(([name]) => !CREDENTIAL_HEADERS.includes(name.toLowerCase())),
+      );
+    }
+  }
   const toGet =
     (response.status === 303 && method !== "HEAD") ||
     ([301, 302].includes(response.status) && method === "POST");

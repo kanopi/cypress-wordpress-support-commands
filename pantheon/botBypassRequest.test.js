@@ -118,3 +118,22 @@ test("redacts tokens throughout an error, including nested and cyclic parts", ()
   assert.deepEqual(err.parsedStack.map((f) => f.message), ["REDACTED", "fine"]);
   assert.equal(err.codeFrame.frame, "x REDACTED y");
 });
+
+test("drops the caller's credentials on a redirect to another origin", () => {
+  const options = {
+    url: "/out",
+    auth: { user: "u", pass: "p" },
+    headers: { Authorization: "Basic x", Cookie: "a=b", "Proxy-Authorization": "y", accept: "text/html" },
+  };
+  const next = redirectTarget({ status: 302, headers: { location: "https://sso.example.com/" } }, options, site.baseUrl);
+  assert.equal("auth" in next, false);
+  assert.deepEqual(next.headers, { accept: "text/html" });
+  assert.deepEqual(options.headers.Cookie, "a=b");
+});
+
+test("keeps the caller's credentials on a same-origin redirect", () => {
+  const options = { url: "/a", auth: { user: "u", pass: "p" }, headers: { Cookie: "a=b" } };
+  const next = redirectTarget({ status: 301, headers: { location: "/a/" } }, options, site.baseUrl);
+  assert.deepEqual(next.auth, options.auth);
+  assert.deepEqual(next.headers, { Cookie: "a=b" });
+});
