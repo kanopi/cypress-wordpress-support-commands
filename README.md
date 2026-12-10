@@ -66,7 +66,7 @@ The files in `pantheon/` handle both. Tokens are sent only to the site under tes
    import './cypress-wordpress-support-commands/pantheon/support'
    ```
 
-   This sets the `Deterrence-Bypass` cookie on the site's host before each test, and sends the bot-bypass header when tokens are loaded: on page loads, assets and XHRs through `cy.intercept()`, and on `cy.request()` calls to the site's host, which `cy.intercept()` never sees. If a `cy.request()` fails, the token is replaced with `REDACTED` in the error, so it stays out of CI logs and reports.
+   This sets the `Deterrence-Bypass` cookie on the site's host before each test and before a spec's own `before()` hooks, and sends the bot-bypass header when tokens are loaded: on page loads, assets and XHRs through `cy.intercept()`, and on `cy.request()` calls to the site's host, which `cy.intercept()` never sees. If a `cy.request()` fails, the token is replaced with `REDACTED` in the error, so it stays out of CI logs and reports.
 
 2. Load the tokens in `cypress.config.js`:
 

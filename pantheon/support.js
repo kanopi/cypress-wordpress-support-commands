@@ -32,11 +32,6 @@ if (baseUrl) {
    * requests made there carry the token too.
    */
   let requestTokens;
-  before(() => {
-    readTokens().then((tokens) => {
-      requestTokens = tokens;
-    });
-  });
   // Browsers stop after 20 redirects too.
   const MAX_REDIRECTS = 20;
   Cypress.Commands.overwrite('request', (originalFn, ...args) => {
@@ -69,32 +64,47 @@ if (baseUrl) {
     });
   });
 
-  beforeEach(() => {
-    /**
-     * Skip the sandbox interstitial ("This website is hosted in a sandbox
-     * environment"), which Pantheon serves to browsers but not to curl. Its
-     * Continue button sets this same cookie.
-     */
+  /**
+   * Gets the browser past both checks:
+   *
+   * - The sandbox interstitial ("This website is hosted in a sandbox
+   *   environment"), which Pantheon serves to browsers but not to curl. Its
+   *   Continue button sets this same cookie.
+   * - The GCDN challenge: send the token on every request to the site under
+   *   test (pages, assets and XHRs). The token is chosen per request, so a
+   *   run that outlasts the current token switches to the next one. Tokens
+   *   come from botBypassPlugin.js.
+   */
+  const bypassInBrowser = (tokens) => {
     cy.setCookie('Deterrence-Bypass', '1', { domain: hostname });
-
-    /**
-     * Send the GCDN bot-bypass token on every request to the site under test:
-     * pages, assets and XHRs. The token is chosen per request, so a run that
-     * outlasts the current token switches to the next one. Tokens come from
-     * botBypassPlugin.js.
-     */
-    readTokens().then((tokens) => {
-      if (!tokens) {
-        return;
+    if (!tokens) {
+      return;
+    }
+    // Match the site's host and scheme only: the token must not reach
+    // third parties or go over plain http to an https site.
+    cy.intercept({ hostname, https: new URL(baseUrl).protocol === 'https:' }, (req) => {
+      const token = selectToken(tokens);
+      if (token) {
+        req.headers[token.header_name] = token.token;
       }
-      // Match the site's host and scheme only: the token must not reach
-      // third parties or go over plain http to an https site.
-      cy.intercept({ hostname, https: new URL(baseUrl).protocol === 'https:' }, (req) => {
-        const token = selectToken(tokens);
-        if (token) {
-          req.headers[token.header_name] = token.token;
-        }
-      });
     });
+  };
+
+  /**
+   * Root hooks run ahead of a spec's own hooks of the same kind, but a spec's
+   * before() runs ahead of every beforeEach(). So the bypass is set up in a
+   * root before() too, for specs that log in or visit pages in before().
+   * Cypress clears intercepts (and, with test isolation, cookies) before each
+   * test, so beforeEach() sets them up again.
+   */
+  before(() => {
+    readTokens().then((tokens) => {
+      requestTokens = tokens;
+      bypassInBrowser(tokens);
+    });
+  });
+
+  beforeEach(() => {
+    readTokens().then(bypassInBrowser);
   });
 }
