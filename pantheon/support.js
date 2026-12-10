@@ -91,20 +91,41 @@ if (baseUrl) {
   };
 
   /**
-   * Root hooks run ahead of a spec's own hooks of the same kind, but a spec's
-   * before() runs ahead of every beforeEach(). So the bypass is set up in a
-   * root before() too, for specs that log in or visit pages in before().
-   * Cypress clears intercepts (and, with test isolation, cookies) before each
-   * test, so beforeEach() sets them up again.
+   * Cypress clears intercepts before each test, and a spec's before() hooks
+   * run outside any test: ahead of the first test's beforeEach(), or, in a
+   * nested describe(), after earlier tests have finished. So the bypass is
+   * set up in a root before() and beforeEach(), and cy.visit() sets it up
+   * again whenever a test has started or finished since it last was.
    */
-  before(() => {
+  let bypassReady = false;
+  const resetBypass = () => {
+    bypassReady = false;
+  };
+  Cypress.on('test:before:run', resetBypass);
+  Cypress.on('test:after:run', resetBypass);
+
+  const ensureBypass = () =>
     readTokens().then((tokens) => {
       requestTokens = tokens;
       bypassInBrowser(tokens);
+      bypassReady = true;
     });
+
+  before(() => {
+    ensureBypass();
   });
 
   beforeEach(() => {
-    readTokens().then(bypassInBrowser);
+    ensureBypass();
+  });
+
+  Cypress.Commands.overwrite('visit', (originalFn, ...args) => {
+    if (bypassReady) {
+      return originalFn(...args);
+    }
+    // cy.then() would otherwise time out a slow page at defaultCommandTimeout.
+    const options = (typeof args[0] === 'object' ? args[0] : args[1]) || {};
+    const timeout = (options.timeout || Cypress.config('pageLoadTimeout')) + 10000;
+    return ensureBypass().then({ timeout }, () => originalFn(...args));
   });
 }
